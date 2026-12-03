@@ -174,6 +174,48 @@ niubash_prompt_char() {
   printf "%s" "${NIU_PROMPT_SYMBOL:-%}"
 }
 
+# Make __omw_segment_value safe to embed in PS1. The host treats PS1 the
+# way bash does: backslash escapes are decoded, then $(...), `...` and
+# ${...} are expanded (promptvars). Segment values are data — the working
+# directory, a git branch name — and both may legally contain `$(cmd)` or
+# backticks, which would otherwise run as code at every prompt. Each
+# special character is written so that it survives both passes as itself;
+# `\$` is avoided because it decodes to `#` for a root (or elevated)
+# user. Pattern substitution cannot match a backtick on current Niubash,
+# so the value is rebuilt per character, and only when it holds one of
+# the three characters.
+__omw_prompt_escape_segment_value() {
+  case "$__omw_segment_value" in
+    *[\\\$\`]*) ;;
+    *) return 0 ;;
+  esac
+  case "$(shopt -p promptvars 2>/dev/null)" in
+    "shopt -u promptvars") __omw_escape_expands=0 ;;
+    *) __omw_escape_expands=1 ;;
+  esac
+  __omw_escape_in=$__omw_segment_value
+  __omw_escape_out=
+  while [ -n "$__omw_escape_in" ]; do
+    __omw_escape_char=${__omw_escape_in:0:1}
+    __omw_escape_in=${__omw_escape_in:1}
+    case "$__omw_escape_expands:$__omw_escape_char" in
+      1:\\) __omw_escape_out="$__omw_escape_out\\\\\\\\" ;;
+      1:\$) __omw_escape_out="$__omw_escape_out\\\\\$" ;;
+      1:\`) __omw_escape_out="$__omw_escape_out\\\\\`" ;;
+      0:\\) __omw_escape_out="$__omw_escape_out\\\\" ;;
+      *) __omw_escape_out="$__omw_escape_out$__omw_escape_char" ;;
+    esac
+  done
+  __omw_segment_value=$__omw_escape_out
+}
+
+# Replace {NAME} in __omw_template with __omw_segment_value. The
+# replacement is quoted so that `&` in a value (a directory called R&D)
+# stays literal under patsub_replacement, on by default since bash 5.2.
+__omw_prompt_substitute_token() {
+  __omw_template="${__omw_template//\{$1\}/"$__omw_segment_value"}"
+}
+
 niubash_prompt_render_template() {
   __omw_template="$1"
   __omw_newline="
@@ -186,8 +228,9 @@ niubash_prompt_render_template() {
           __omw_segment_value="$__omw_newline"
         else
           __omw_segment_value="$(niubash_prompt_segment_value "$__omw_segment_name")" || __omw_segment_value=""
+          __omw_prompt_escape_segment_value
         fi
-        __omw_template="${__omw_template//\{$__omw_segment_name\}/$__omw_segment_value}"
+        __omw_prompt_substitute_token "$__omw_segment_name"
         ;;
     esac
   done
@@ -195,20 +238,23 @@ niubash_prompt_render_template() {
   # Compatibility tokens for early theme plugins and host TOML examples.
   case "$__omw_template" in
     *"{git_prompt}"*)
-      __omw_git_prompt_compat="$(niubash_prompt_git_info)" || __omw_git_prompt_compat=""
-      __omw_template="${__omw_template//\{git_prompt\}/$__omw_git_prompt_compat}"
+      __omw_segment_value="$(niubash_prompt_git_info)" || __omw_segment_value=""
+      __omw_prompt_escape_segment_value
+      __omw_prompt_substitute_token git_prompt
       ;;
   esac
   case "$__omw_template" in
     *"{symbol}"*)
-      __omw_symbol_compat="${NIU_PROMPT_SYMBOL:-%}"
-      __omw_template="${__omw_template//\{symbol\}/$__omw_symbol_compat}"
+      __omw_segment_value="${NIU_PROMPT_SYMBOL:-%}"
+      __omw_prompt_escape_segment_value
+      __omw_prompt_substitute_token symbol
       ;;
   esac
   case "$__omw_template" in
     *"{cwd_base}"*)
-      __omw_cwd_base_compat="$(niubash_prompt_cwd_base)" || __omw_cwd_base_compat=""
-      __omw_template="${__omw_template//\{cwd_base\}/$__omw_cwd_base_compat}"
+      __omw_segment_value="$(niubash_prompt_cwd_base)" || __omw_segment_value=""
+      __omw_prompt_escape_segment_value
+      __omw_prompt_substitute_token cwd_base
       ;;
   esac
   printf "%s" "$__omw_template"

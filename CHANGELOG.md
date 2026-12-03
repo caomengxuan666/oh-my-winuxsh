@@ -31,9 +31,15 @@ changes, and user-visible asset changes.
 - `prompt-core` git-dirty detection reads the whole command line and
   the alias-expanded first command, now that `preexec` fires once per
   line.
-- `tools/smoke_framework.niu` covers the hook pipeline and runs
-  interactive `-i` sessions with a throwaway `HOME`/`HISTFILE` that pin
-  the #19 transcript, alone and next to a bash-preexec-shaped installer.
+- `prompt-core` escapes segment values before assigning `PS1`. The host
+  expands `$(...)`, backticks and `${...}` in `PS1`, so a directory or
+  git branch name containing them ran as code at every prompt, and an
+  `&` in a value was replaced by the matched token (a directory `R&D`
+  rendered as `R{cwd}D`).
+- `tools/smoke_framework.niu` covers the hook pipeline and prompt
+  escaping, and runs interactive `-i` sessions with a throwaway
+  `HOME`/`HISTFILE` that pin the #19 transcript, alone and next to a
+  bash-preexec-shaped installer.
 
 ## 2.1.0 - 2026-11-02
 

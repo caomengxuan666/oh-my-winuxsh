@@ -30,12 +30,15 @@ The smoke currently verifies:
   re-run after an empty line) and `bind -x` widgets never reaching
   `preexec`, and period hooks once per interval;
 - `prompt-core`: git detection anywhere in the line or in the
-  alias-expanded first command;
+  alias-expanded first command, and segment data (a directory name with
+  `$(...)`, backticks, `${...}`, `&`, a backslash) rendered verbatim by
+  `${PS1@P}`;
 - interactive sessions (oh-my-niu#19): `-i` children of the running
   binary (`$BASH`, or `NIU_SMOKE_SHELL`) with a throwaway `HOME` and
   `HISTFILE`, once with the framework alone and once with a deferred
   installer shaped like bash-preexec's, must print exactly the expected
-  hook transcript.
+  hook transcript, and a hostile directory name must appear verbatim in
+  the real prompt.
 
 Host-side (Niubash) test coverage of this bundle on current master is
 limited to the prompt segment contract: `prompt_segments.rs` pins the
@@ -61,6 +64,16 @@ covered by the smoke above.
 - Smoke scripts should prefer stable native paths such as `C:/tmp` for temp
   files. The installed build exposes a `/c/Users/.../Temp` value for `TMPDIR`
   that can fail during redirected writes.
+- The host expands `PS1` like bash with `promptvars` on: backslash escapes
+  are decoded, then `$(...)`, backticks and `${...}` run. On Windows the
+  shell reports euid 0, so `\$` decodes to `#`; a literal `$` has to be
+  written `\\$`.
+- Niubash 1.5.2 parameter-expansion patterns never match a backtick:
+  with a backtick as the pattern (escaped, quoted from a variable, or in
+  a bracket expression), `${v//PAT/x}`, `${v#*PAT}` and `${v%%PAT*}` all
+  leave the value unchanged, while `case` patterns match it. Code that
+  has to find backticks must use `case`, and a loop that strips up to a
+  backtick with `#`/`%` never terminates.
 - `$(trap -p DEBUG)` reports the parent shell's trap, and `BASH_COMMAND`
   stays the interrupted command in functions the DEBUG trap calls, as in
   GNU bash.

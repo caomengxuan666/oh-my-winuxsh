@@ -270,6 +270,28 @@ NIU_PROMPT_GIT_DIRTY=0
 niubash_prompt_preexec "echo digit gitter" "echo digit gitter"
 expect_eq "prompt-core: lines without git keep the snapshot" "$NIU_PROMPT_GIT_DIRTY" "0"
 
+# The host expands PS1 like bash does (backslash escapes, then $(...),
+# backticks and ${...}). Segment values are data: a directory or branch
+# name must come back verbatim and never run. ${PS1@P} performs the same
+# expansion; the control proves it runs command substitutions.
+smoke_ctrl='$(echo EXECUTED)'
+expect_eq "control: \${var@P} runs command substitutions" "${smoke_ctrl@P}" "EXECUTED"
+smoke_left_saved=$NIU_PROMPT_LEFT
+__smoke_segment() { printf '%s' 'a\b&c$(echo EXECUTED)`echo EXECUTED`${HOME}'; }
+niubash_prompt_register_segment smokeseg __smoke_segment
+NIU_PROMPT_LEFT='<{smokeseg}>'
+niubash_prompt_apply
+expect_eq "prompt-core: segment data stays literal in PS1" "${PS1@P}" '<a\b&c$(echo EXECUTED)`echo EXECUTED`${HOME}>'
+smoke_evil_base='omw R&D $(echo EXECUTED) `echo EXECUTED` ${HOME}'
+mkdir -p "$smoke_dir/$smoke_evil_base" || exit 2
+cd "$smoke_dir/$smoke_evil_base" || exit 2
+NIU_PROMPT_LEFT='<{cwd_base}>'
+niubash_prompt_apply
+expect_eq "prompt-core: a hostile directory name stays literal in PS1" "${PS1@P}" "<$smoke_evil_base>"
+cd $ROOT || exit 2
+NIU_PROMPT_LEFT=$smoke_left_saved
+niubash_prompt_apply
+
 # --- Interactive sessions (oh-my-niu#19) ------------------------------------
 # Real `-i` shells fed from stdin, so PROMPT_COMMAND and the DEBUG trap run
 # exactly as at a terminal. stdout carries the hook markers and command
@@ -379,6 +401,29 @@ if [ -x "$smoke_shell" ] || command -v "$smoke_shell" >/dev/null 2>&1; then
       cat "$smoke_home/$smoke_rc.stderr" >&2
     fi
   done
+
+  # The prompt itself: a hostile working directory renders verbatim.
+  cat > "$smoke_home/rc-prompt.niu" <<'SMOKE_RC'
+HISTFILE="$HOME/history"
+NIUBASH="$SMOKE_ROOT"
+NIU_CUSTOM="$HOME/custom"
+NIU_PLUGINS=(prompt-core)
+NIU_THEME=
+NIU_PROMPT_LEFT='<{cwd_base}> '
+source "$NIUBASH/oh-my-niu.niu"
+cd "$SMOKE_EVIL_DIR"
+SMOKE_RC
+  (
+    SMOKE_EVIL_DIR="$smoke_dir/$smoke_evil_base"
+    export SMOKE_EVIL_DIR
+    smoke_run_interactive rc-prompt.niu 'true
+exit
+' >/dev/null
+  )
+  case "$(cat "$smoke_home/rc-prompt.niu.stderr")" in
+    *"<$smoke_evil_base> "*) ;;
+    *) fail "interactive prompt: hostile directory name not rendered verbatim: $(cat "$smoke_home/rc-prompt.niu.stderr")" ;;
+  esac
 else
   fail "interactive hooks: cannot run '$smoke_shell' (set NIU_SMOKE_SHELL)"
 fi
