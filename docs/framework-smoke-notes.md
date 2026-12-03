@@ -21,6 +21,8 @@ The smoke currently verifies:
   `niubash_prompt_git_info` reads that snapshot;
 - devtool plugin aliases/functions from `git`, `docker`, `kubectl`, and `npm`;
 - lifecycle hook execution through the `dotenv` plugin;
+- the plugin loader: a plugin named twice loads once, an unknown name is
+  reported on stderr;
 - the hook pipeline in `lib/hooks.niu`, driven the way a prompt drives it:
   one dispatcher and one arm entry on `PROMPT_COMMAND` after every reload,
   no `preexec` before the first prompt, `$_` preserved across the DEBUG

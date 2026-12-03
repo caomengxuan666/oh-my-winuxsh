@@ -97,20 +97,26 @@ fi
 
 __omw_loaded_plugins=" "
 
+# A custom plugin shadows the bundled one of the same name. Each plugin
+# loads once, however often NIU_PLUGINS names it, and a name that matches
+# neither tree is reported instead of being skipped silently.
 for __omw_plugin in "${NIU_PLUGINS[@]}"; do
-  if [ -n "$__omw_plugin" ]; then
-    __omw_plugin_custom="$NIU_CUSTOM/plugins/$__omw_plugin/$__omw_plugin.plugin.niu"
-    __omw_plugin_bundle="$NIUBASH/plugins/$__omw_plugin/$__omw_plugin.plugin.niu"
+  [ -n "$__omw_plugin" ] || continue
+  case "$__omw_loaded_plugins" in
+    *" $__omw_plugin "*) continue ;;
+  esac
+  __omw_plugin_custom="$NIU_CUSTOM/plugins/$__omw_plugin/$__omw_plugin.plugin.niu"
+  __omw_plugin_bundle="$NIUBASH/plugins/$__omw_plugin/$__omw_plugin.plugin.niu"
 
-    if [ -f "$__omw_plugin_custom" ]; then
-      . "$__omw_plugin_custom"
-    else
-      if [ -f "$__omw_plugin_bundle" ]; then
-        . "$__omw_plugin_bundle"
-      fi
-    fi
-    __omw_loaded_plugins="$__omw_loaded_plugins$__omw_plugin "
+  if [ -f "$__omw_plugin_custom" ]; then
+    . "$__omw_plugin_custom"
+  elif [ -f "$__omw_plugin_bundle" ]; then
+    . "$__omw_plugin_bundle"
+  else
+    echo "oh-my-niu: plugin '$__omw_plugin' not found" >&2
+    continue
   fi
+  __omw_loaded_plugins="$__omw_loaded_plugins$__omw_plugin "
 done
 
 if [ -n "${NIU_THEME:-}" ] && [ -n "${NIU_THEME_PLUGIN:-}" ]; then

@@ -44,7 +44,7 @@ expect_alias() {
 
 source_framework() {
   NIUBASH="$ROOT"
-  NIU_CUSTOM="$ROOT/.smoke-custom"
+  NIU_CUSTOM="${SMOKE_CUSTOM:-$ROOT/.smoke-custom}"
   export NIUBASH NIU_CUSTOM
   . "$NIUBASH/oh-my-niu.niu" --reload
 }
@@ -125,6 +125,25 @@ source_framework
 expect_eq "dotenv hook" "$OMW_FRAMEWORK_SMOKE" "ok"
 
 cd $ROOT || exit 2
+
+# --- Plugin loader ----------------------------------------------------------
+# A plugin listed twice loads once; an unknown name is reported, not
+# skipped silently.
+
+SMOKE_CUSTOM="$smoke_dir/custom"
+mkdir -p "$SMOKE_CUSTOM/plugins/smoke-count" || exit 2
+printf 'SMOKE_PLUGIN_LOADS=$((SMOKE_PLUGIN_LOADS + 1))\n' > "$SMOKE_CUSTOM/plugins/smoke-count/smoke-count.plugin.niu"
+SMOKE_PLUGIN_LOADS=0
+NIU_PLUGINS=(prompt-core smoke-count smoke-count omw-smoke-no-such-plugin)
+smoke_loader_err=$(source_framework 2>&1 >/dev/null)
+source_framework 2>/dev/null
+expect_eq "loader sources a repeated plugin once" "$SMOKE_PLUGIN_LOADS" "1"
+case "$smoke_loader_err" in
+  *"plugin 'omw-smoke-no-such-plugin' not found"*) ;;
+  *) fail "loader must report an unknown plugin, stderr was: '$smoke_loader_err'" ;;
+esac
+NIU_PLUGINS=(prompt-core dotenv)
+source_framework
 
 # --- Hook pipeline (lib/hooks.niu shell wiring) -----------------------------
 # Sourcing the entry puts the precmd dispatcher first and the preexec arm

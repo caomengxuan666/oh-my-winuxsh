@@ -36,8 +36,11 @@ changes, and user-visible asset changes.
   git branch name containing them ran as code at every prompt, and an
   `&` in a value was replaced by the matched token (a directory `R&D`
   rendered as `R{cwd}D`).
-- `tools/smoke_framework.niu` covers the hook pipeline and prompt
-  escaping, and runs interactive `-i` sessions with a throwaway
+- The entry point reports a `NIU_PLUGINS` entry that matches no plugin
+  instead of skipping it silently, and loads a plugin listed twice
+  once.
+- `tools/smoke_framework.niu` covers the loader, the hook pipeline and
+  prompt escaping, and runs interactive `-i` sessions with a throwaway
   `HOME`/`HISTFILE` that pin the #19 transcript, alone and next to a
   bash-preexec-shaped installer.
 
