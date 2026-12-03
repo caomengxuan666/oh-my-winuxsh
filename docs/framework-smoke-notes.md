@@ -20,7 +20,22 @@ The smoke currently verifies:
 - Git prompt snapshot contract: `prompt-core` sets `NIU_PROMPT_GIT`, and
   `niubash_prompt_git_info` reads that snapshot;
 - devtool plugin aliases/functions from `git`, `docker`, `kubectl`, and `npm`;
-- lifecycle hook execution through the `dotenv` plugin.
+- lifecycle hook execution through the `dotenv` plugin;
+- the hook pipeline in `lib/hooks.niu`, driven the way a prompt drives it:
+  one dispatcher and one arm entry on `PROMPT_COMMAND` after every reload,
+  no `preexec` before the first prompt, `$_` preserved across the DEBUG
+  trap, one `preexec` per command line, `postcmd` once per line with its
+  status, `$?` handed to every `precmd` hook, missing hooks skipped,
+  `PROMPT_COMMAND` entries (including a traced function they call, and a
+  re-run after an empty line) and `bind -x` widgets never reaching
+  `preexec`, and period hooks once per interval;
+- `prompt-core`: git detection anywhere in the line or in the
+  alias-expanded first command;
+- interactive sessions (oh-my-niu#19): `-i` children of the running
+  binary (`$BASH`, or `NIU_SMOKE_SHELL`) with a throwaway `HOME` and
+  `HISTFILE`, once with the framework alone and once with a deferred
+  installer shaped like bash-preexec's, must print exactly the expected
+  hook transcript.
 
 Host-side (Niubash) test coverage of this bundle on current master is
 limited to the prompt segment contract: `prompt_segments.rs` pins the
@@ -46,11 +61,15 @@ covered by the smoke above.
 - Smoke scripts should prefer stable native paths such as `C:/tmp` for temp
   files. The installed build exposes a `/c/Users/.../Temp` value for `TMPDIR`
   that can fail during redirected writes.
+- `$(trap -p DEBUG)` reports the parent shell's trap, and `BASH_COMMAND`
+  stays the interrupted command in functions the DEBUG trap calls, as in
+  GNU bash.
 
 ## Next Smoke Gates
 
-- Expand prompt snapshot smoke coverage for dirty/chpwd/git-command
-  invalidation through the framework's own precmd/preexec dispatch.
+- Expand prompt snapshot smoke coverage for chpwd invalidation through
+  the framework's own precmd dispatch (git-command invalidation through
+  `preexec` is covered).
 - Add richer prompt API renderer tests once host prompt rendering can call
   plugin segment/provider functions directly instead of only consuming exported
   template variables.

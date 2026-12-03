@@ -1,19 +1,24 @@
 # Hook registry for framework-loaded plugins.
 #
-# The runners in this file are framework-internal. Current Niubash does not
-# call them: the host's niu-native named-hook registry is not implemented
-# (the Niubash hooks documentation says so explicitly) and the host loads
-# an empty hook configuration at startup. The framework therefore wires
-# its own dispatchers onto the prompt surface the host does fire —
+# Current Niubash does not call these runners itself: the host's
+# niu-native named-hook registry is not implemented (the Niubash hooks
+# documentation says so explicitly) and the host loads an empty hook
+# configuration at startup. The framework therefore wires its own
+# dispatchers onto the prompt surface the host does fire —
 # PROMPT_COMMAND and the DEBUG trap; see "Shell wiring" below.
+#
+# This file is safe to source more than once (plugins source it for
+# standalone use): it only defines functions, and every piece of state
+# keeps the value it already had.
 #
 # Supported hooks (comprehensive, matching ZSH/FISH capabilities):
 #
 # Lifecycle hooks:
 #   startup       - shell startup (after rc loaded)
 #   precmd        - before each prompt display
-#   preexec       - before command execution
-#   postcmd       - after command execution (FISH fish_postcmd)
+#   preexec       - before each interactive command line runs
+#   postcmd       - after an interactive command line finished
+#                   (FISH fish_postexec)
 #   chpwd         - directory change
 #   period        - periodic timer (every NIU_PERIOD_SECONDS seconds)
 #   zshaddhistory - after command added to history
@@ -33,17 +38,35 @@
 #   trapchld      - child process exit (ZSH TRAPCHLD)
 #   trapzerr      - ZSH error trap
 
+# Hook lists are plain shell variables holding space-separated names.
+# They are deliberately not exported: hook functions exist only in the
+# shell that defined them, so a child shell inheriting a list would call
+# functions it never loaded. Lists exported by earlier framework versions
+# (or inherited from such a parent shell) stop propagating from here on.
+export -n NIU_STARTUP_HOOKS NIU_PRECMD_HOOKS NIU_PREEXEC_HOOKS \
+  NIU_POSTCMD_HOOKS NIU_CHPWD_HOOKS NIU_PERIOD_HOOKS \
+  NIU_ZSHADDHISTORY_HOOKS NIU_ZSHEXIT_HOOKS NIU_GREETING_HOOKS \
+  NIU_TITLE_HOOKS NIU_TRAPDEBUG_HOOKS NIU_TRAPERR_HOOKS NIU_TRAPINT_HOOKS \
+  NIU_TRAPWINCH_HOOKS NIU_TRAPUSR1_HOOKS NIU_TRAPUSR2_HOOKS \
+  NIU_TRAPPIPE_HOOKS NIU_TRAPTERM_HOOKS NIU_TRAPCHLD_HOOKS \
+  NIU_TRAPZERR_HOOKS 2>/dev/null || :
+
 __niubash_hook_list_add() {
   __omw_hook_var="$1"
   __omw_hook_name="$2"
+  case "$__omw_hook_name" in
+    ""|*[[:space:]]*)
+      return 1
+      ;;
+  esac
   eval "__omw_hook_current=\${$__omw_hook_var:-}"
   case " $__omw_hook_current " in
     *" $__omw_hook_name "*) ;;
     *)
       if [ -n "$__omw_hook_current" ]; then
-        eval "export ${__omw_hook_var}=\"\${__omw_hook_current} \${__omw_hook_name}\""
+        eval "${__omw_hook_var}=\"\${__omw_hook_current} \${__omw_hook_name}\""
       else
-        eval "export ${__omw_hook_var}=\"\${__omw_hook_name}\""
+        eval "${__omw_hook_var}=\"\${__omw_hook_name}\""
       fi
       ;;
   esac
@@ -129,112 +152,158 @@ niubash_add_trapchld_hook() {
   __niubash_hook_list_add NIU_TRAPCHLD_HOOKS "$1"
 }
 
-niubash_add_trappzerr_hook() {
+niubash_add_trapzerr_hook() {
   __niubash_hook_list_add NIU_TRAPZERR_HOOKS "$1"
+}
+
+# Misspelled name shipped by earlier releases; kept for existing callers.
+niubash_add_trappzerr_hook() {
+  niubash_add_trapzerr_hook "$@"
 }
 
 # --- Hook runner functions ---
 
+# Sets $? to its argument; used to hand a saved status to the next command.
+__niubash_hook_return() {
+  return "${1:-0}"
+}
+
+# niubash_run_hooks LIST [ARG...]
+#
+# Runs every hook named in LIST (space-separated) with ARG... as its
+# arguments. Each hook starts with $? holding the status the runner was
+# called with — for the shell dispatchers below, the status of the
+# command that triggered the phase — whatever the hooks before it
+# returned. Names that do not resolve to a function or command are
+# skipped silently, as zsh does for its hook arrays. The runner returns
+# the status it was called with, so it never disturbs $? for its caller.
 niubash_run_hooks() {
-  __omw_hook_list="$1"
-  for __omw_hook_name in $__omw_hook_list; do
-    "$__omw_hook_name"
+  local __niubash_hook_status=$? __niubash_hook_rest="${1:-}" __niubash_hook_name
+  [ "$#" -eq 0 ] || shift
+  # Walk the list without word splitting, so a non-default IFS or a stray
+  # glob character in the list cannot change which hooks run.
+  while [ -n "$__niubash_hook_rest" ]; do
+    __niubash_hook_name=${__niubash_hook_rest%% *}
+    case "$__niubash_hook_rest" in
+      *" "*) __niubash_hook_rest=${__niubash_hook_rest#* } ;;
+      *) __niubash_hook_rest= ;;
+    esac
+    [ -n "$__niubash_hook_name" ] || continue
+    command -v "$__niubash_hook_name" >/dev/null 2>&1 || continue
+    __niubash_hook_return "$__niubash_hook_status"
+    "$__niubash_hook_name" "$@"
   done
+  return "$__niubash_hook_status"
 }
 
 # Lifecycle runners
 niubash_run_startup_hooks() {
-  niubash_run_hooks "$NIU_STARTUP_HOOKS"
+  niubash_run_hooks "${NIU_STARTUP_HOOKS:-}" "$@"
 }
 
 niubash_run_precmd_hooks() {
-  niubash_run_hooks "$NIU_PRECMD_HOOKS"
+  niubash_run_hooks "${NIU_PRECMD_HOOKS:-}" "$@"
 }
 
 niubash_run_preexec_hooks() {
-  niubash_run_hooks "$NIU_PREEXEC_HOOKS"
+  niubash_run_hooks "${NIU_PREEXEC_HOOKS:-}" "$@"
 }
 
 niubash_run_postcmd_hooks() {
-  niubash_run_hooks "$NIU_POSTCMD_HOOKS"
+  niubash_run_hooks "${NIU_POSTCMD_HOOKS:-}" "$@"
 }
 
 niubash_run_chpwd_hooks() {
-  niubash_run_hooks "$NIU_CHPWD_HOOKS"
+  niubash_run_hooks "${NIU_CHPWD_HOOKS:-}" "$@"
 }
 
 niubash_run_period_hooks() {
-  niubash_run_hooks "$NIU_PERIOD_HOOKS"
+  niubash_run_hooks "${NIU_PERIOD_HOOKS:-}" "$@"
 }
 
 niubash_run_zshaddhistory_hooks() {
-  niubash_run_hooks "$NIU_ZSHADDHISTORY_HOOKS"
+  niubash_run_hooks "${NIU_ZSHADDHISTORY_HOOKS:-}" "$@"
 }
 
 niubash_run_zshexit_hooks() {
-  niubash_run_hooks "$NIU_ZSHEXIT_HOOKS"
+  niubash_run_hooks "${NIU_ZSHEXIT_HOOKS:-}" "$@"
 }
 
 niubash_run_greeting_hooks() {
-  niubash_run_hooks "$NIU_GREETING_HOOKS"
+  niubash_run_hooks "${NIU_GREETING_HOOKS:-}" "$@"
 }
 
 niubash_run_title_hooks() {
-  niubash_run_hooks "$NIU_TITLE_HOOKS"
+  niubash_run_hooks "${NIU_TITLE_HOOKS:-}" "$@"
 }
 
 # Trap runners
 niubash_run_trapdebug_hooks() {
-  niubash_run_hooks "$NIU_TRAPDEBUG_HOOKS"
+  niubash_run_hooks "${NIU_TRAPDEBUG_HOOKS:-}" "$@"
 }
 
 niubash_run_traperr_hooks() {
-  niubash_run_hooks "$NIU_TRAPERR_HOOKS"
+  niubash_run_hooks "${NIU_TRAPERR_HOOKS:-}" "$@"
 }
 
 niubash_run_trapint_hooks() {
-  niubash_run_hooks "$NIU_TRAPINT_HOOKS"
+  niubash_run_hooks "${NIU_TRAPINT_HOOKS:-}" "$@"
 }
 
 niubash_run_trapwinch_hooks() {
-  niubash_run_hooks "$NIU_TRAPWINCH_HOOKS"
+  niubash_run_hooks "${NIU_TRAPWINCH_HOOKS:-}" "$@"
 }
 
 niubash_run_trapusr1_hooks() {
-  niubash_run_hooks "$NIU_TRAPUSR1_HOOKS"
+  niubash_run_hooks "${NIU_TRAPUSR1_HOOKS:-}" "$@"
 }
 
 niubash_run_trapusr2_hooks() {
-  niubash_run_hooks "$NIU_TRAPUSR2_HOOKS"
+  niubash_run_hooks "${NIU_TRAPUSR2_HOOKS:-}" "$@"
 }
 
 niubash_run_trappipe_hooks() {
-  niubash_run_hooks "$NIU_TRAPPIPE_HOOKS"
+  niubash_run_hooks "${NIU_TRAPPIPE_HOOKS:-}" "$@"
 }
 
 niubash_run_trapterm_hooks() {
-  niubash_run_hooks "$NIU_TRAPTERM_HOOKS"
+  niubash_run_hooks "${NIU_TRAPTERM_HOOKS:-}" "$@"
 }
 
 niubash_run_trapchld_hooks() {
-  niubash_run_hooks "$NIU_TRAPCHLD_HOOKS"
+  niubash_run_hooks "${NIU_TRAPCHLD_HOOKS:-}" "$@"
+}
+
+niubash_run_trapzerr_hooks() {
+  niubash_run_hooks "${NIU_TRAPZERR_HOOKS:-}" "$@"
 }
 
 niubash_run_trappzerr_hooks() {
-  niubash_run_hooks "$NIU_TRAPZERR_HOOKS"
+  niubash_run_trapzerr_hooks "$@"
 }
 
 # --- Periodic timer ---
-# Set NIU_PERIOD_SECONDS to enable periodic hooks (default: 60)
+# Set NIU_PERIOD_SECONDS to change the interval (default: 60). Period hooks
+# run from the precmd dispatch: at the first prompt, then at the first
+# prompt after each interval. The check costs nothing while no period
+# hook is registered and never starts a process (it reads SECONDS; the
+# copy into a plain variable keeps older rubash arithmetic happy).
 : "${NIU_PERIOD_SECONDS:=60}"
-__niubash_last_period=0
+__niubash_last_period=${__niubash_last_period:-}
 
 __niubash_period_check() {
-  __niubash_now=$(date +%s 2>/dev/null || echo 0)
-  if [ $(($__niubash_now - __niubash_last_period)) -ge "$NIU_PERIOD_SECONDS" ]; then
-    __niubash_last_period=$__niubash_now
-    niubash_run_period_hooks
+  [ -n "${NIU_PERIOD_HOOKS:-}" ] || return 0
+  __niubash_now=$SECONDS
+  if [ -n "$__niubash_last_period" ]; then
+    __niubash_period_elapsed=$((__niubash_now - __niubash_last_period))
+    # A negative value means SECONDS was reset; treat it as elapsed.
+    if [ "$__niubash_period_elapsed" -ge 0 ] &&
+      [ "$__niubash_period_elapsed" -lt "${NIU_PERIOD_SECONDS:-60}" ]; then
+      return 0
+    fi
   fi
+  __niubash_last_period=$__niubash_now
+  niubash_run_period_hooks
 }
 
 # Auto-register period check in precmd
@@ -280,8 +349,12 @@ __niubash_handle_trapchld() {
   niubash_run_trapchld_hooks
 }
 
+__niubash_handle_trapzerr() {
+  niubash_run_trapzerr_hooks
+}
+
 __niubash_handle_trappzerr() {
-  niubash_run_trappzerr_hooks
+  __niubash_handle_trapzerr
 }
 
 # --- Shell wiring -----------------------------------------------------------
@@ -300,18 +373,46 @@ __niubash_handle_trappzerr() {
 # So the entry point finishes loading by installing framework dispatchers
 # on that surface:
 #
-#   precmd  <- niubash_hook_dispatch_precmd (prepended to PROMPT_COMMAND,
-#              so it sees the previous command's exit status untouched)
-#   chpwd   <- working-directory check inside the precmd dispatcher
-#   preexec <- niubash_hook_dispatch_preexec (DEBUG trap; installed only
-#              when no DEBUG trap exists yet, so an existing user or
-#              debugger trap is never silently replaced)
+#   precmd   <- niubash_hook_dispatch_precmd, prepended to PROMPT_COMMAND
+#               so it sees the previous command's exit status untouched
+#   chpwd    <- working-directory check inside the precmd dispatcher
+#               (NIU_OLDPWD / NIU_PWD hold the change)
+#   postcmd  <- inside the precmd dispatcher, after chpwd and before the
+#               precmd hooks, once for every command line that ran (an
+#               empty line runs nothing); $1 is that command line
+#   preexec  <- niubash_hook_dispatch_preexec on the DEBUG trap, armed by
+#               __niubash_hook_preexec_arm, appended as the last
+#               PROMPT_COMMAND entry
+#
+# The DEBUG trap fires before every simple command the shell runs: the
+# rest of the rc file, every PROMPT_COMMAND entry, each command of a
+# pipeline or list. preexec must fire for none of those except the first
+# command of the line the user typed, so the trap only acts while armed.
+# The arm entry runs after the rest of PROMPT_COMMAND; the first trap
+# that is not prompt machinery then disarms it and runs the preexec hooks
+# once for the whole line, as zsh and bash-preexec do. Nothing is armed
+# while the rc file is still being sourced, so startup stays silent.
+# preexec hooks receive the typed line as $1 (also NIU_PREEXEC_COMMAND)
+# and the first simple command as the shell runs it — aliases expanded —
+# as $2.
+#
+# The trap command passes "$_" as its last argument: when a trap's
+# command finishes, the shell sets $_ to that command's last argument,
+# which is the value $_ had before the trap ran, so the user's $_ survives
+# every simple command. $? is restored by the shell itself.
+#
+# An existing DEBUG trap is never replaced. When it belongs to
+# bash-preexec, the framework dispatcher joins its preexec_functions
+# instead; bash-preexec sourced after the framework captures this trap
+# and keeps calling it once per command line. Lines run inside a ( )
+# subshell do not reach the DEBUG trap of the interactive shell
+# (bash-preexec has the same limit), so they get no preexec.
 #
 # startup hooks need no wiring: the entry point runs them synchronously
-# after plugins load. Phases with no host surface (postcmd, greeting,
-# title, zshaddhistory, zshexit, the signal-trap registries; period is
-# already folded into precmd) stay manual: call their runners from your
-# own PROMPT_COMMAND entries or traps if you need them.
+# after plugins load. Phases with no host surface (greeting, title,
+# zshaddhistory, zshexit, the signal-trap registries; period is already
+# folded into precmd) stay manual: call their runners from your own
+# PROMPT_COMMAND entries or traps if you need them.
 #
 # The precmd dispatcher also records NIU_LAST_STATUS from $? before any
 # hook runs: the host prompt reads that variable but never sets it (only
@@ -322,52 +423,226 @@ __niubash_handle_trappzerr() {
 # point, to skip the wiring entirely.
 
 __NIU_HOOK_LAST_PWD=${__NIU_HOOK_LAST_PWD:-$PWD}
+__NIU_HOOK_PREEXEC_ARMED=${__NIU_HOOK_PREEXEC_ARMED:-}
 __NIU_HOOK_PREEXEC_ACTIVE=${__NIU_HOOK_PREEXEC_ACTIVE:-}
+__NIU_HOOK_COMMAND_RAN=${__NIU_HOOK_COMMAND_RAN:-}
 
 niubash_hook_dispatch_precmd() {
-  __niubash_dispatch_status=$?
-  NIU_LAST_STATUS=$__niubash_dispatch_status
+  local __niubash_status=$?
+  # From here to the end of PROMPT_COMMAND everything is prompt
+  # machinery, never a typed command: preexec stays disarmed until the
+  # arm entry runs. Clearing the re-entrancy guard also recovers from a
+  # preexec hook interrupted (Ctrl-C) before it could reset it.
+  __NIU_HOOK_PREEXEC_ARMED=
+  __NIU_HOOK_PREEXEC_ACTIVE=
+  NIU_LAST_STATUS=$__niubash_status
   if [ "$PWD" != "${__NIU_HOOK_LAST_PWD:-}" ]; then
-    __NIU_HOOK_LAST_PWD="$PWD"
+    NIU_OLDPWD=${__NIU_HOOK_LAST_PWD:-}
+    NIU_PWD=$PWD
+    __NIU_HOOK_LAST_PWD=$PWD
+    __niubash_hook_return "$__niubash_status"
     niubash_run_chpwd_hooks
   fi
-  ( exit $__niubash_dispatch_status )
+  if [ -n "${__NIU_HOOK_COMMAND_RAN:-}" ]; then
+    __NIU_HOOK_COMMAND_RAN=
+    __niubash_hook_return "$__niubash_status"
+    niubash_run_postcmd_hooks "${NIU_PREEXEC_COMMAND:-}"
+  fi
+  __niubash_hook_return "$__niubash_status"
   niubash_run_precmd_hooks
+  return "$__niubash_status"
 }
 
-niubash_hook_dispatch_preexec() {
-  if [ -n "${__NIU_HOOK_PREEXEC_ACTIVE:-}" ]; then
-    return 0
-  fi
+# Last PROMPT_COMMAND entry: the next DEBUG trap that is not prompt
+# machinery belongs to the command line the user is about to run.
+__niubash_hook_preexec_arm() {
+  local IFS='
+'
+  # Prompt entries can still run while armed: entries something appended
+  # after this one, and the whole PROMPT_COMMAND again after an empty
+  # line. The preexec dispatcher recognises them against this snapshot.
+  __NIU_HOOK_PROMPT_SNAPSHOT="${PROMPT_COMMAND[*]-}"
+  # History numbering at prompt time tells the dispatcher whether the
+  # history recorded the next line (then `history 1` is that line) or not
+  # (leading space under ignorespace, ignoredups, history off).
+  __NIU_HOOK_ARMED_HISTCMD=${HISTCMD:-}
+  __NIU_HOOK_PREEXEC_ARMED=1
+}
+
+# Is this DEBUG trap prompt machinery rather than the typed line? True for
+# the framework's own PROMPT_COMMAND entries, for a simple command that is
+# one of the PROMPT_COMMAND entries recorded at arm time, and for commands
+# inside a function (or sourced file) one of those entries called: a
+# function with the trace attribute, such as a deferred bash-preexec
+# install, fires the trap in its body.
+__niubash_hook_is_prompt_command() {
   case "${BASH_COMMAND:-}" in
-    niubash_hook_dispatch_*|niubash_run_*_hooks|__niubash_*|__omw_*)
+    niubash_hook_dispatch_precmd|niubash_hook_dispatch_precmd[[:space:]]*|__niubash_hook_preexec_arm|__niubash_hook_preexec_arm[[:space:]]*)
       return 0
       ;;
   esac
+  [ -n "${__NIU_HOOK_PROMPT_SNAPSHOT:-}" ] || return 1
+
+  local __niubash_nl='
+'
+  local __niubash_seps='[;&|]' __niubash_rest __niubash_piece __niubash_words=" " __niubash_i=2
+  local __niubash_cmd=${BASH_COMMAND//[[:space:]]/}
+  __niubash_rest=${__NIU_HOOK_PROMPT_SNAPSHOT//$__niubash_seps/"$__niubash_nl"}
+  while [ -n "$__niubash_rest" ]; do
+    __niubash_piece=${__niubash_rest%%"$__niubash_nl"*}
+    case "$__niubash_rest" in
+      *"$__niubash_nl"*) __niubash_rest=${__niubash_rest#*"$__niubash_nl"} ;;
+      *) __niubash_rest= ;;
+    esac
+    __niubash_piece=${__niubash_piece#"${__niubash_piece%%[![:space:]]*}"}
+    # Entries may be compound commands; the trap reports their inner
+    # simple commands, so drop leading reserved words.
+    while :; do
+      case "$__niubash_piece" in
+        if[[:space:]]*|then[[:space:]]*|elif[[:space:]]*|else[[:space:]]*|do[[:space:]]*|while[[:space:]]*|until[[:space:]]*|![[:space:]]*|\{[[:space:]]*)
+          __niubash_piece=${__niubash_piece#*[[:space:]]}
+          __niubash_piece=${__niubash_piece#"${__niubash_piece%%[![:space:]]*}"}
+          ;;
+        *)
+          break
+          ;;
+      esac
+    done
+    [ -n "$__niubash_piece" ] || continue
+    # The trap reports the command reprinted by the shell (`2>/dev/null`
+    # comes back as `2> /dev/null`), so compare without whitespace.
+    [ "${__niubash_piece//[[:space:]]/}" = "$__niubash_cmd" ] && return 0
+    __niubash_words="$__niubash_words${__niubash_piece%%[[:space:]]*} "
+  done
+
+  # FUNCNAME[0] is this function and [1] the dispatcher; everything below
+  # is the trap's caller chain. A frame named by a PROMPT_COMMAND entry
+  # means the trap fired inside that entry's function.
+  while [ "$__niubash_i" -lt "${#FUNCNAME[@]}" ]; do
+    case "$__niubash_words" in
+      *" ${FUNCNAME[$__niubash_i]} "*) return 0 ;;
+    esac
+    __niubash_i=$((__niubash_i + 1))
+  done
+  return 1
+}
+
+# NIU_PREEXEC_COMMAND: the command line as typed — the entry the history
+# recorded for it — or, when the history did not record this line, its
+# first simple command as the shell runs it.
+__niubash_hook_capture_command_line() {
+  local __niubash_line=
+  case "${HISTCMD:-}:${__NIU_HOOK_ARMED_HISTCMD:-}" in
+    *[!0-9:]*|:*|*:) ;;
+    *)
+      if [ "$HISTCMD" -gt "$__NIU_HOOK_ARMED_HISTCMD" ]; then
+        __niubash_line=$(HISTTIMEFORMAT= builtin history 1 2>/dev/null)
+        # `history 1` prints "<number><* or space> <line>".
+        __niubash_line=${__niubash_line#"${__niubash_line%%[![:space:]]*}"}
+        __niubash_line=${__niubash_line#[0-9]*[* ] }
+      fi
+      ;;
+  esac
+  [ -n "$__niubash_line" ] || __niubash_line=${BASH_COMMAND:-}
+  __niubash_line=${__niubash_line#"${__niubash_line%%[![:space:]]*}"}
+  __niubash_line=${__niubash_line%"${__niubash_line##*[![:space:]]}"}
+  NIU_PREEXEC_COMMAND=$__niubash_line
+}
+
+# The DEBUG trap: `trap 'niubash_hook_dispatch_preexec "$_"' DEBUG`. $1 is
+# only there to restore $_ (see "Shell wiring"); it is never read. Always
+# returns 0: under extdebug a non-zero status would skip the user's
+# command.
+niubash_hook_dispatch_preexec() {
+  __NIU_HOOK_TRAP_STATUS=$?
+  # Fast path for every simple command after the first of a line.
+  [ -n "${__NIU_HOOK_PREEXEC_ARMED:-}" ] || return 0
+  # Commands run by preexec hooks are not typed commands.
+  [ -z "${__NIU_HOOK_PREEXEC_ACTIVE:-}" ] || return 0
+  # A subshell or command substitution reached by the trap (functrace)
+  # inherits the armed state but cannot consume it for the interactive
+  # shell.
+  [ "${BASH_SUBSHELL:-0}" = 0 ] || return 0
+  # Programmable completion runs functions without a command line, and a
+  # `bind -x` widget (fzf's Ctrl-R, say) runs while the line is still
+  # being edited; READLINE_LINE / READLINE_POINT exist only then.
+  [ -z "${COMP_LINE:-}" ] || return 0
+  [ -z "${READLINE_LINE+x}${READLINE_POINT+x}" ] || return 0
+  __niubash_hook_is_prompt_command && return 0
+
+  __NIU_HOOK_PREEXEC_ARMED=
+  __NIU_HOOK_COMMAND_RAN=1
+  __niubash_hook_capture_command_line
   __NIU_HOOK_PREEXEC_ACTIVE=1
-  NIU_PREEXEC_COMMAND="${BASH_COMMAND:-}"
-  niubash_run_preexec_hooks "${BASH_COMMAND:-}"
+  __niubash_hook_return "$__NIU_HOOK_TRAP_STATUS"
+  niubash_run_preexec_hooks "$NIU_PREEXEC_COMMAND" "${BASH_COMMAND:-}"
   __NIU_HOOK_PREEXEC_ACTIVE=
   return 0
+}
+
+# Is NAME one of the PROMPT_COMMAND commands (string or array form)?
+__niubash_hook_prompt_command_has() {
+  local IFS='
+'
+  local __niubash_seps='[;&|[:space:]]'
+  local __niubash_pc=" ${PROMPT_COMMAND[*]-} "
+  __niubash_pc=${__niubash_pc//$__niubash_seps/ }
+  case "$__niubash_pc" in
+    *" $1 "*) return 0 ;;
+  esac
+  return 1
 }
 
 niubash_install_shell_hooks() {
   if [ "${NIU_FRAMEWORK_HOOKS:-}" = "off" ]; then
     return 0
   fi
-  case ";${PROMPT_COMMAND:-};" in
-    *";niubash_hook_dispatch_precmd;"*) ;;
+
+  # precmd dispatcher first, preexec arm entry last. An indexed-array
+  # PROMPT_COMMAND (bash 5.1+) gets them as elements of their own; the
+  # string form as lines of their own — a newline, unlike `;`, is a valid
+  # separator after any existing text, including a trailing `;` or `&`.
+  local __niubash_nl='
+'
+  if ! __niubash_hook_prompt_command_has niubash_hook_dispatch_precmd; then
+    if [ "${#PROMPT_COMMAND[@]}" -gt 1 ]; then
+      PROMPT_COMMAND=(niubash_hook_dispatch_precmd "${PROMPT_COMMAND[@]}")
+    elif [ -n "${PROMPT_COMMAND:-}" ]; then
+      PROMPT_COMMAND="niubash_hook_dispatch_precmd${__niubash_nl}${PROMPT_COMMAND}"
+    else
+      PROMPT_COMMAND="niubash_hook_dispatch_precmd"
+    fi
+  fi
+  if ! __niubash_hook_prompt_command_has __niubash_hook_preexec_arm; then
+    if [ "${#PROMPT_COMMAND[@]}" -gt 1 ]; then
+      PROMPT_COMMAND+=(__niubash_hook_preexec_arm)
+    else
+      PROMPT_COMMAND="${PROMPT_COMMAND}${__niubash_nl}__niubash_hook_preexec_arm"
+    fi
+  fi
+
+  case "$(trap -p DEBUG 2>/dev/null)" in
+    "" | "trap -- 'niubash_hook_dispatch_preexec' DEBUG")
+      # No DEBUG trap yet, or this framework's own trap from a release
+      # that did not preserve $_: (re)install the current form.
+      trap 'niubash_hook_dispatch_preexec "$_"' DEBUG
+      ;;
+    "trap -- 'niubash_hook_dispatch_preexec \"\$_\"' DEBUG")
+      ;;
     *)
-      if [ -n "${PROMPT_COMMAND:-}" ]; then
-        PROMPT_COMMAND="niubash_hook_dispatch_precmd;$PROMPT_COMMAND"
-      else
-        PROMPT_COMMAND="niubash_hook_dispatch_precmd"
+      # Someone else's trap (a debugger, starship, bash-preexec, the user)
+      # is never replaced. bash-preexec runs every preexec_functions
+      # entry once per command line from its own trap, so join that list
+      # when it exists; the armed check keeps a dispatcher reachable from
+      # two paths to one run per line.
+      if declare -p preexec_functions >/dev/null 2>&1; then
+        case " ${preexec_functions[*]-} " in
+          *" niubash_hook_dispatch_preexec "*) ;;
+          *) preexec_functions+=(niubash_hook_dispatch_preexec) ;;
+        esac
       fi
       ;;
   esac
-  if [ -z "$(trap -p DEBUG 2>/dev/null)" ]; then
-    trap 'niubash_hook_dispatch_preexec' DEBUG
-  fi
 }
 
 # --- Hook introspection ---
@@ -379,30 +654,30 @@ niubash_hook_list() {
   echo ""
   echo "  [Lifecycle hooks]"
 
-  __niubash_hl_print_if_nonempty startup     "$NIU_STARTUP_HOOKS"
-  __niubash_hl_print_if_nonempty precmd      "$NIU_PRECMD_HOOKS"
-  __niubash_hl_print_if_nonempty preexec     "$NIU_PREEXEC_HOOKS"
-  __niubash_hl_print_if_nonempty postcmd     "$NIU_POSTCMD_HOOKS"
-  __niubash_hl_print_if_nonempty chpwd       "$NIU_CHPWD_HOOKS"
-  __niubash_hl_print_if_nonempty period      "$NIU_PERIOD_HOOKS"
-  __niubash_hl_print_if_nonempty zshaddhistory "$NIU_ZSHADDHISTORY_HOOKS"
-  __niubash_hl_print_if_nonempty zshexit     "$NIU_ZSHEXIT_HOOKS"
-  __niubash_hl_print_if_nonempty greeting    "$NIU_GREETING_HOOKS"
-  __niubash_hl_print_if_nonempty title       "$NIU_TITLE_HOOKS"
+  __niubash_hl_print_if_nonempty startup     "${NIU_STARTUP_HOOKS:-}"
+  __niubash_hl_print_if_nonempty precmd      "${NIU_PRECMD_HOOKS:-}"
+  __niubash_hl_print_if_nonempty preexec     "${NIU_PREEXEC_HOOKS:-}"
+  __niubash_hl_print_if_nonempty postcmd     "${NIU_POSTCMD_HOOKS:-}"
+  __niubash_hl_print_if_nonempty chpwd       "${NIU_CHPWD_HOOKS:-}"
+  __niubash_hl_print_if_nonempty period      "${NIU_PERIOD_HOOKS:-}"
+  __niubash_hl_print_if_nonempty zshaddhistory "${NIU_ZSHADDHISTORY_HOOKS:-}"
+  __niubash_hl_print_if_nonempty zshexit     "${NIU_ZSHEXIT_HOOKS:-}"
+  __niubash_hl_print_if_nonempty greeting    "${NIU_GREETING_HOOKS:-}"
+  __niubash_hl_print_if_nonempty title       "${NIU_TITLE_HOOKS:-}"
 
   echo ""
   echo "  [Signal traps]"
 
-  __niubash_hl_print_if_nonempty trapdebug   "$NIU_TRAPDEBUG_HOOKS"
-  __niubash_hl_print_if_nonempty traperr     "$NIU_TRAPERR_HOOKS"
-  __niubash_hl_print_if_nonempty trapint     "$NIU_TRAPINT_HOOKS"
-  __niubash_hl_print_if_nonempty trapwinch   "$NIU_TRAPWINCH_HOOKS"
-  __niubash_hl_print_if_nonempty trapusr1    "$NIU_TRAPUSR1_HOOKS"
-  __niubash_hl_print_if_nonempty trapusr2    "$NIU_TRAPUSR2_HOOKS"
-  __niubash_hl_print_if_nonempty trappipe    "$NIU_TRAPPIPE_HOOKS"
-  __niubash_hl_print_if_nonempty trapterm    "$NIU_TRAPTERM_HOOKS"
-  __niubash_hl_print_if_nonempty trapchld    "$NIU_TRAPCHLD_HOOKS"
-  __niubash_hl_print_if_nonempty trappzerr   "$NIU_TRAPZERR_HOOKS"
+  __niubash_hl_print_if_nonempty trapdebug   "${NIU_TRAPDEBUG_HOOKS:-}"
+  __niubash_hl_print_if_nonempty traperr     "${NIU_TRAPERR_HOOKS:-}"
+  __niubash_hl_print_if_nonempty trapint     "${NIU_TRAPINT_HOOKS:-}"
+  __niubash_hl_print_if_nonempty trapwinch   "${NIU_TRAPWINCH_HOOKS:-}"
+  __niubash_hl_print_if_nonempty trapusr1    "${NIU_TRAPUSR1_HOOKS:-}"
+  __niubash_hl_print_if_nonempty trapusr2    "${NIU_TRAPUSR2_HOOKS:-}"
+  __niubash_hl_print_if_nonempty trappipe    "${NIU_TRAPPIPE_HOOKS:-}"
+  __niubash_hl_print_if_nonempty trapterm    "${NIU_TRAPTERM_HOOKS:-}"
+  __niubash_hl_print_if_nonempty trapchld    "${NIU_TRAPCHLD_HOOKS:-}"
+  __niubash_hl_print_if_nonempty trapzerr    "${NIU_TRAPZERR_HOOKS:-}"
 
   echo ""
 }

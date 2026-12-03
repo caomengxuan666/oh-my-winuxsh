@@ -136,10 +136,11 @@ fi
 niubash_run_startup_hooks 2>/dev/null || true
 
 # Wire the lifecycle dispatchers onto the prompt surface the host
-# actually fires (PROMPT_COMMAND for precmd/chpwd, the DEBUG trap for
-# preexec). Current Niubash never calls the framework's hook runners
-# itself; see "Shell wiring" in lib/hooks.niu. Skipped when
-# NIU_FRAMEWORK_HOOKS=off.
+# actually fires (PROMPT_COMMAND for precmd/chpwd/postcmd, the DEBUG trap
+# for preexec). Current Niubash never calls the framework's hook runners
+# itself; see "Shell wiring" in lib/hooks.niu. preexec is only armed from
+# the end of PROMPT_COMMAND, so the rest of this file and of the rc file
+# never reach preexec hooks. Skipped when NIU_FRAMEWORK_HOOKS=off.
 if command -v niubash_install_shell_hooks >/dev/null 2>&1; then
   niubash_install_shell_hooks
 fi

@@ -54,10 +54,13 @@ the bundle relies on:
 - `source` packs load bundle-local `.niu` scripts into the current
   interactive Niubash session. Their lifecycle is the framework's own
   hook registry (see `lib/hooks.niu`): `startup` runs synchronously
-  from the entry point, `precmd`/`chpwd` are dispatched from
-  `PROMPT_COMMAND`, and `preexec` from the DEBUG trap. They are active
-  for the interactive REPL and `-C`; ordinary `-c`, script-file, and
-  stdin execution stay clean by default.
+  from the entry point, `precmd`/`chpwd`/`postcmd` are dispatched from
+  `PROMPT_COMMAND`, and `preexec` from the DEBUG trap — once per typed
+  command line, armed by the last `PROMPT_COMMAND` entry, so neither
+  the rc file nor `PROMPT_COMMAND` itself reaches it (contract table in
+  `plugins/README.md`). They are active for the interactive REPL and
+  `-C`; ordinary `-c`, script-file, and stdin execution stay clean by
+  default.
 - `builtin` packs are metadata-only on current hosts: the first-party
   behaviors they named (keybindings, prompt presets, themes,
   command-not-found hints) are host features configured through host

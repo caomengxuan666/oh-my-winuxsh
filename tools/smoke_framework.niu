@@ -2,6 +2,10 @@
 #
 # Usage:
 #   niubash tools/smoke_framework.niu C:/path/to/oh-my-niu
+#
+# The interactive section starts the running Niubash binary ($BASH, or
+# NIU_SMOKE_SHELL) as `-i -s` children with a throwaway HOME and HISTFILE,
+# so the caller's rc file and history are never read or written.
 
 ROOT="${1:-$PWD}"
 failures=0
@@ -121,25 +125,265 @@ source_framework
 expect_eq "dotenv hook" "$OMW_FRAMEWORK_SMOKE" "ok"
 
 cd $ROOT || exit 2
-rm -rf "$smoke_dir"
 
-# Hook wiring: sourcing the entry must install the precmd dispatcher on
-# PROMPT_COMMAND, the dispatcher must run registered precmd hooks and
-# record NIU_LAST_STATUS, and prompt-core must publish the rendered
-# prompt to PS1 (current Niubash never consumes NIU_PROMPT_LEFT itself).
-case ";${PROMPT_COMMAND:-};" in
-  *";niubash_hook_dispatch_precmd;"*) ;;
-  *) fail "hook wiring: PROMPT_COMMAND missing niubash_hook_dispatch_precmd" ;;
-esac
+# --- Hook pipeline (lib/hooks.niu shell wiring) -----------------------------
+# Sourcing the entry puts the precmd dispatcher first and the preexec arm
+# entry last on PROMPT_COMMAND, and the preexec dispatcher on the DEBUG
+# trap. The checks below drive that wiring the way an interactive prompt
+# does: the PROMPT_COMMAND entries are called directly, everything else
+# runs as ordinary commands under the installed DEBUG trap.
 
-__smoke_precmd_marker() { SMOKE_PRECMD_RAN=1; }
-niubash_add_precmd_hook __smoke_precmd_marker
-SMOKE_PRECMD_RAN=
+__niubash_hook_prompt_command_has niubash_hook_dispatch_precmd ||
+  fail "hook wiring: PROMPT_COMMAND missing niubash_hook_dispatch_precmd"
+__niubash_hook_prompt_command_has __niubash_hook_preexec_arm ||
+  fail "hook wiring: PROMPT_COMMAND missing __niubash_hook_preexec_arm"
+expect_eq "hook wiring: DEBUG trap" "$(trap -p DEBUG)" "trap -- 'niubash_hook_dispatch_preexec \"\$_\"' DEBUG"
+
+# Every source_framework above reloaded the entry point; none of the
+# reloads may have stacked a second copy of an entry.
+smoke_count_in_pc() {
+  smoke_pc_rest="${PROMPT_COMMAND[*]}"
+  smoke_pc_count=0
+  while :; do
+    case "$smoke_pc_rest" in
+      *"$1"*)
+        smoke_pc_count=$((smoke_pc_count + 1))
+        smoke_pc_rest=${smoke_pc_rest#*"$1"}
+        ;;
+      *) break ;;
+    esac
+  done
+  printf '%s' "$smoke_pc_count"
+}
+expect_eq "hook wiring: one precmd dispatcher after reloads" "$(smoke_count_in_pc niubash_hook_dispatch_precmd)" "1"
+expect_eq "hook wiring: one preexec arm entry after reloads" "$(smoke_count_in_pc __niubash_hook_preexec_arm)" "1"
+
+# oh-my-niu#19: until a prompt arms it, nothing reaches preexec — not the
+# rest of the rc file and not the framework's own startup commands.
+SMOKE_PREEXEC_LOG=
+__smoke_preexec() { SMOKE_PREEXEC_LOG="$SMOKE_PREEXEC_LOG[$1|$2]"; }
+niubash_add_preexec_hook __smoke_preexec
+: startup command one
+: startup command two
+expect_eq "preexec stays silent before the first prompt" "$SMOKE_PREEXEC_LOG" ""
+
+# oh-my-niu#19: the DEBUG trap must hand $_ back untouched (it used to
+# become "niubash_hook_dispatch_preexec").
+: alpha beta
+expect_eq "DEBUG trap preserves \$_" "$_" "beta"
+
+# A prompt: dispatcher first, arm entry last. The first simple command of
+# the typed line fires preexec once; the rest of the line does not.
+niubash_hook_dispatch_precmd
+__niubash_hook_preexec_arm
+: typed one; : typed two
+expect_eq "preexec keeps \$_ on a firing line" "$_" "two"
+expect_eq "preexec fires once per command line" "$SMOKE_PREEXEC_LOG" "[: typed one|: typed one]"
+
+# postcmd: once per command line that ran, with the line's status as $?
+# and the line as $1; an idle prompt runs it again for nothing.
+SMOKE_POSTCMD_LOG=
+__smoke_postcmd() { SMOKE_POSTCMD_LOG="$SMOKE_POSTCMD_LOG[$?|$1]"; }
+niubash_add_postcmd_hook __smoke_postcmd
+( exit 3 )
+niubash_hook_dispatch_precmd
+expect_eq "postcmd sees the finished line and its status" "$SMOKE_POSTCMD_LOG" "[3|: typed one]"
+niubash_hook_dispatch_precmd
+expect_eq "postcmd runs once per command line" "$SMOKE_POSTCMD_LOG" "[3|: typed one]"
+
+# precmd: every hook starts with the command's status as $?, whatever the
+# hook before it returned, and the dispatcher hands the status on.
+SMOKE_PRECMD_LOG=
+__smoke_precmd_fail() { SMOKE_PRECMD_LOG="$SMOKE_PRECMD_LOG[a$?]"; return 1; }
+__smoke_precmd_after() { SMOKE_PRECMD_LOG="$SMOKE_PRECMD_LOG[b$?]"; }
+niubash_add_precmd_hook __smoke_precmd_fail
+niubash_add_precmd_hook __smoke_precmd_after
 ( exit 7 )
 niubash_hook_dispatch_precmd
-expect_eq "precmd dispatch runs registered hooks" "${SMOKE_PRECMD_RAN:-}" "1"
+smoke_dispatch_status=$?
+expect_eq "precmd dispatch runs registered hooks with the status" "$SMOKE_PRECMD_LOG" "[a7][b7]"
 expect_eq "precmd dispatch records NIU_LAST_STATUS" "${NIU_LAST_STATUS:-}" "7"
+expect_eq "precmd dispatch returns the status" "$smoke_dispatch_status" "7"
 expect_nonempty "prompt-core publishes PS1" "${PS1:-}"
+
+# A registered name that is not (or no longer) a function is skipped
+# instead of erroring at every prompt.
+niubash_add_precmd_hook __smoke_hook_that_does_not_exist
+smoke_dispatch_err=$(niubash_hook_dispatch_precmd 2>&1)
+expect_eq "missing hooks are skipped silently" "$smoke_dispatch_err" ""
+
+# Prompt machinery that runs while armed never reaches preexec: an entry
+# appended after the arm entry, the body of a traced function it calls
+# (a deferred bash-preexec install has that shape), and the whole
+# PROMPT_COMMAND again after an empty line. The typed line still does.
+smoke_pc_saved=$PROMPT_COMMAND
+__smoke_late_entry() { : inside the late entry; }
+declare -ft __smoke_late_entry
+PROMPT_COMMAND="$PROMPT_COMMAND;__smoke_late_entry 2>/dev/null"
+SMOKE_PREEXEC_LOG=
+niubash_hook_dispatch_precmd
+__niubash_hook_preexec_arm
+__smoke_late_entry 2>/dev/null
+: typed after the late entry
+expect_eq "prompt entries after the arm entry skip preexec" "$SMOKE_PREEXEC_LOG" "[: typed after the late entry|: typed after the late entry]"
+PROMPT_COMMAND=": smoke prepended entry
+$smoke_pc_saved"
+SMOKE_PREEXEC_LOG=
+__niubash_hook_preexec_arm
+: smoke prepended entry
+niubash_hook_dispatch_precmd
+expect_eq "PROMPT_COMMAND after an empty line skips preexec" "$SMOKE_PREEXEC_LOG" ""
+PROMPT_COMMAND=$smoke_pc_saved
+
+# A `bind -x` widget runs while armed, with READLINE_LINE/READLINE_POINT
+# set; it is not the command line.
+READLINE_LINE=partial
+READLINE_POINT=3
+niubash_hook_dispatch_precmd
+SMOKE_PREEXEC_LOG=
+__niubash_hook_preexec_arm
+: widget command
+unset READLINE_LINE READLINE_POINT
+: typed after the widget
+expect_eq "bind -x widgets skip preexec" "$SMOKE_PREEXEC_LOG" "[: typed after the widget|: typed after the widget]"
+
+# Period hooks run at the first prompt, then once per interval.
+SMOKE_PERIOD_RUNS=0
+__smoke_period() { SMOKE_PERIOD_RUNS=$((SMOKE_PERIOD_RUNS + 1)); }
+niubash_add_period_hook __smoke_period
+NIU_PERIOD_SECONDS=3600
+niubash_hook_dispatch_precmd
+niubash_hook_dispatch_precmd
+expect_eq "period hooks run once per interval" "$SMOKE_PERIOD_RUNS" "1"
+
+# --- prompt-core ------------------------------------------------------------
+
+# Git detection reads the whole typed line ($1) and the alias-expanded
+# first command ($2).
+NIU_PROMPT_GIT_DIRTY=0
+niubash_prompt_preexec "cd somewhere && git pull" "cd somewhere"
+expect_eq "prompt-core: git later in the line marks the snapshot dirty" "$NIU_PROMPT_GIT_DIRTY" "1"
+NIU_PROMPT_GIT_DIRTY=0
+niubash_prompt_preexec "gst" "git status"
+expect_eq "prompt-core: alias-expanded git marks the snapshot dirty" "$NIU_PROMPT_GIT_DIRTY" "1"
+NIU_PROMPT_GIT_DIRTY=0
+niubash_prompt_preexec "echo digit gitter" "echo digit gitter"
+expect_eq "prompt-core: lines without git keep the snapshot" "$NIU_PROMPT_GIT_DIRTY" "0"
+
+# --- Interactive sessions (oh-my-niu#19) ------------------------------------
+# Real `-i` shells fed from stdin, so PROMPT_COMMAND and the DEBUG trap run
+# exactly as at a terminal. stdout carries the hook markers and command
+# output; prompts go to stderr and are discarded. Expected: no preexec
+# during startup, one per typed line with the line as typed, $_ intact,
+# postcmd with the line's status, nothing for PROMPT_COMMAND entries.
+
+smoke_shell="${NIU_SMOKE_SHELL:-${BASH:-niu}}"
+smoke_home="$smoke_dir/home"
+mkdir -p "$smoke_home/custom/plugins/smoke-hooks" || exit 2
+
+# The hooks register from a plugin, i.e. while the entry point is still
+# loading — the setup that leaked the entry point's own tail in #19.
+cat > "$smoke_home/custom/plugins/smoke-hooks/smoke-hooks.plugin.niu" <<'SMOKE_PLUGIN'
+__smoke_i_preexec() { printf 'PREEXEC[%s]\n' "$1"; }
+__smoke_i_postcmd() { printf 'POSTCMD[%s|%s]\n' "$?" "$1"; }
+niubash_add_preexec_hook __smoke_i_preexec
+niubash_add_postcmd_hook __smoke_i_postcmd
+SMOKE_PLUGIN
+
+cat > "$smoke_home/rc-plain.niu" <<'SMOKE_RC'
+HISTFILE="$HOME/history"
+NIUBASH="$SMOKE_ROOT"
+NIU_CUSTOM="$HOME/custom"
+NIU_PLUGINS=(prompt-core smoke-hooks)
+NIU_THEME=minimal
+source "$NIUBASH/oh-my-niu.niu"
+echo "rc: after framework"
+PROMPT_COMMAND="${PROMPT_COMMAND};history -a"
+SMOKE_RC
+
+# Same, plus a deferred installer in the shape of rcaloras/bash-preexec,
+# sourced after the framework: it installs from PROMPT_COMMAND at the
+# first prompt, in a function with the trace attribute, captures the
+# framework's DEBUG trap and replays it once per command line from its
+# own trap, and keeps its interactive-mode entry last.
+cat > "$smoke_home/rc-chained.niu" <<'SMOKE_RC'
+. "$HOME/rc-plain.niu"
+__bpx_mode=
+__bpx_interactive_mode() { __bpx_mode=on; }
+__bpx_preexec_invoke() {
+  [ -n "$__bpx_mode" ] || return 0
+  __bpx_mode=
+  __bpx_original_debug_trap
+}
+__bpx_install() {
+  local lastexit=$? lastarg=$_
+  local prior
+  prior=$(trap -p DEBUG)
+  prior=${prior#"trap -- '"}
+  prior=${prior%"' DEBUG"}
+  eval "__bpx_original_debug_trap() { $prior; }"
+  trap '__bpx_preexec_invoke "$_"' DEBUG
+  PROMPT_COMMAND="${PROMPT_COMMAND%__bpx_install*}__bpx_interactive_mode"
+  __bpx_interactive_mode
+}
+declare -ft __bpx_install
+PROMPT_COMMAND="${PROMPT_COMMAND}
+__bpx_install"
+SMOKE_RC
+
+smoke_interactive_input='echo hello; echo world
+echo ;echo $_
+true one two; echo "last=$_"
+
+ echo spaced
+false
+exit
+'
+smoke_interactive_expected='rc: after framework
+PREEXEC[echo hello; echo world]
+hello
+world
+POSTCMD[0|echo hello; echo world]
+PREEXEC[echo ;echo $_]
+
+echo
+POSTCMD[0|echo ;echo $_]
+PREEXEC[true one two; echo "last=$_"]
+last=two
+POSTCMD[0|true one two; echo "last=$_"]
+PREEXEC[echo spaced]
+spaced
+POSTCMD[0|echo spaced]
+PREEXEC[false]
+POSTCMD[1|false]
+PREEXEC[exit]'
+
+smoke_run_interactive() {
+  (
+    HOME="$smoke_home"
+    HISTFILE="$smoke_home/history"
+    SMOKE_ROOT="$ROOT"
+    export HOME HISTFILE SMOKE_ROOT
+    unset PROMPT_COMMAND NIUBASH NIU_OMW_LOADED
+    printf '%s' "$2" | "$smoke_shell" --rcfile "$smoke_home/$1" -i -s 2>"$smoke_home/$1.stderr"
+  )
+}
+
+if [ -x "$smoke_shell" ] || command -v "$smoke_shell" >/dev/null 2>&1; then
+  for smoke_rc in rc-plain.niu rc-chained.niu; do
+    rm -f "$smoke_home/history"
+    smoke_out=$(smoke_run_interactive "$smoke_rc" "$smoke_interactive_input")
+    if [ "$smoke_out" != "$smoke_interactive_expected" ]; then
+      fail "interactive hooks ($smoke_rc): stdout differs from the expected transcript"
+      printf -- '--- expected (%s)\n%s\n--- actual\n%s\n--- stderr\n' "$smoke_rc" "$smoke_interactive_expected" "$smoke_out" >&2
+      cat "$smoke_home/$smoke_rc.stderr" >&2
+    fi
+  done
+else
+  fail "interactive hooks: cannot run '$smoke_shell' (set NIU_SMOKE_SHELL)"
+fi
+
+rm -rf "$smoke_dir"
 
 if [ "$failures" -ne 0 ]; then
   echo "framework smoke failed: $failures failure(s)" >&2

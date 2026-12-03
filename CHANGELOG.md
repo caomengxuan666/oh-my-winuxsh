@@ -4,6 +4,37 @@ All notable changes to the official oh-my-niu bundle are recorded here.
 Release entries describe bundle artifacts, host compatibility, permission
 changes, and user-visible asset changes.
 
+## Unreleased
+
+- Fixed `preexec` (oh-my-niu#19). The DEBUG-trap dispatcher ran
+  `preexec` hooks for every simple command the shell executed — the
+  rest of the entry point and rc file at startup, every
+  `PROMPT_COMMAND` entry (`history -a`, a deferred bash-preexec
+  install), each command of a typed line — and left `$_` set to
+  `niubash_hook_dispatch_preexec`. `preexec` is now armed by the last
+  `PROMPT_COMMAND` entry and fires once per typed command line, with
+  the line as typed in `$1` and `NIU_PREEXEC_COMMAND` and its first
+  simple command as the shell runs it (aliases expanded) in `$2`; the
+  trap passes `"$_"` through, so `$_` survives. An existing DEBUG trap
+  is still never replaced; with bash-preexec loaded, the dispatcher
+  joins its `preexec_functions`.
+- `postcmd` hooks now run: once per command line, before the next
+  prompt, with the line's status as `$?` — the reporting half of
+  `command-timer` never ran before. Every hook starts with `$?` set to
+  the status of the command that triggered its phase, `chpwd` hooks get
+  `NIU_OLDPWD`/`NIU_PWD`, unknown hook names are skipped instead of
+  erroring at every prompt, hook lists are no longer exported to child
+  processes (a nested shell called functions it never loaded), the
+  period check no longer starts `date` at every prompt, and
+  `niubash_add_trapzerr_hook` exists under its documented name (the
+  misspelled `trappzerr` functions remain as aliases).
+- `prompt-core` git-dirty detection reads the whole command line and
+  the alias-expanded first command, now that `preexec` fires once per
+  line.
+- `tools/smoke_framework.niu` covers the hook pipeline and runs
+  interactive `-i` sessions with a throwaway `HOME`/`HISTFILE` that pin
+  the #19 transcript, alone and next to a bash-preexec-shaped installer.
+
 ## 2.1.0 - 2026-11-02
 
 > Release state: a `v2.0.0` GitHub release dated 2026-09-12 already

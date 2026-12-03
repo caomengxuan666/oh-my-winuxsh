@@ -123,12 +123,29 @@ niubash_prompt_mark_git_snapshot_dirty() {
   export NIU_PROMPT_GIT_DIRTY
 }
 
-niubash_prompt_preexec() {
-  case "${NIU_PREEXEC_COMMAND:-}" in
-    git|git\ *|*/git|*/git\ *|git.exe|git.exe\ *|*/git.exe|*/git.exe\ *)
-      niubash_prompt_mark_git_snapshot_dirty
+# Does a command line run git? Liberal on purpose: a false match costs one
+# snapshot refresh at the next prompt, a miss leaves {git} stale.
+__omw_prompt_command_separators='[;&|(){}]'
+
+__omw_prompt_runs_git() {
+  __omw_prompt_line=" $1 "
+  __omw_prompt_line=${__omw_prompt_line//$__omw_prompt_command_separators/ }
+  case "$__omw_prompt_line" in
+    *[[:space:]/\\]git[[:space:]]*|*[[:space:]/\\]git.exe[[:space:]]*)
+      return 0
       ;;
   esac
+  return 1
+}
+
+# preexec runs once per command line: $1 is the line as typed (git may
+# appear after `cd x &&`), $2 its first simple command as the shell runs
+# it, with aliases expanded (`gst` arrives as `git status`).
+niubash_prompt_preexec() {
+  if __omw_prompt_runs_git "${1:-${NIU_PREEXEC_COMMAND:-}}" ||
+    __omw_prompt_runs_git "${2:-}"; then
+    niubash_prompt_mark_git_snapshot_dirty
+  fi
 }
 
 niubash_prompt_precmd() {

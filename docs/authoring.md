@@ -171,7 +171,10 @@ Rules:
 
 - `permissions` must include `shell:source`.
 - `source.entry` must be a bundle-local relative path ending in `.niu`.
-- `exports.hooks` may contain `startup`, `precmd`, `preexec`, and `chpwd`.
+- `exports.hooks` may contain `startup`, `precmd`, `preexec`, `postcmd`,
+  `chpwd`, and `period`, the phases the framework dispatches (see the
+  contract table in `plugins/README.md`), plus `zshaddhistory`, `zshexit`,
+  `greeting`, and `title`, which are only run when wired by hand.
 - Source plugins may define aliases, functions, exports, cwd-changing helpers,
   and shell lifecycle glue. Normal user-authored plugin lists and shell code
   belong in `~/.niubashrc`; permissions in `plugin.toml` are bundle-side
